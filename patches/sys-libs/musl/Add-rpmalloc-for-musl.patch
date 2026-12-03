@@ -164,10 +164,10 @@ index bf6bddc..f4e0661 100644
  		return 0;
 diff --git a/src/malloc/rpmalloc/glue.h b/src/malloc/rpmalloc/glue.h
 new file mode 100644
-index 0000000..9c5070f
+index 0000000..739bb27
 --- /dev/null
 +++ b/src/malloc/rpmalloc/glue.h
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,414 @@
 +/*
 + * glue.h - musl libc integration glue for upstream rpmalloc
 + *
@@ -514,23 +514,19 @@ index 0000000..9c5070f
 +		while (atomic_load_explicit(&global_rpmalloc_init_state, memory_order_acquire) == RPMALLOC_INIT_RUNNING)
 +			thread_yield();
 +		heap_lock_acquire();
-+		while (global_heap_creating) {
-+			uint64_t now = monotonic_time_ms();
-+			if ((now >= global_heap_creating_ms) &&
-+			    ((now - global_heap_creating_ms) >= RPMALLOC_HEAP_CREATE_WAIT_MS)) {
-+				global_heap_creating = 0;
-+				++global_heap_creating_epoch;
-+				break;
-+			}
-+			heap_lock_release();
-+			thread_yield();
-+			heap_lock_acquire();
-+		}
 +		page_orphan_lock_acquire();
 +#if HUGE_CACHE_SLOT_COUNT
 +		huge_cache_lock_acquire();
 +#endif
 +	} else {
++		/* A thread creating a heap block holds no lock and has not published
++		 * anything yet; only the forking thread survives in the child (who > 0),
++		 * so reset the creating state there without stalling fork() in the parent. */
++		if (who > 0) {
++			global_heap_creating = 0;
++			global_heap_creating_ms = 0;
++			++global_heap_creating_epoch;
++		}
 +#if HUGE_CACHE_SLOT_COUNT
 +		huge_cache_lock_release();
 +#endif
