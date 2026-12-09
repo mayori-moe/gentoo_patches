@@ -164,10 +164,10 @@ index bf6bddc..f4e0661 100644
  		return 0;
 diff --git a/src/malloc/rpmalloc/glue.h b/src/malloc/rpmalloc/glue.h
 new file mode 100644
-index 0000000..739bb27
+index 0000000..1d5e939
 --- /dev/null
 +++ b/src/malloc/rpmalloc/glue.h
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,423 @@
 +/*
 + * glue.h - musl libc integration glue for upstream rpmalloc
 + *
@@ -432,7 +432,12 @@ index 0000000..739bb27
 +
 +/* Phase 2: musl libc allocator entry points and lifecycle/fork hooks */
 +
++/* Guard against both ptrdiff_t overflow and rpmalloc uint32_t span->page_count/page_request truncation */
++#if SIZE_MAX > 0xffffffffULL
++#define MUSL_MAX_ALLOC_SIZE (((size_t)UINT32_MAX << 12) - SPAN_SIZE)
++#else
 +#define MUSL_MAX_ALLOC_SIZE (SIZE_MAX / 2 - 4096)
++#endif
 +
 +hidden void*
 +__libc_malloc_impl(size_t n) {
@@ -523,6 +528,10 @@ index 0000000..739bb27
 +		 * anything yet; only the forking thread survives in the child (who > 0),
 +		 * so reset the creating state there without stalling fork() in the parent. */
 +		if (who > 0) {
++			int init_state = RPMALLOC_INIT_RUNNING;
++			atomic_compare_exchange_strong_explicit(&global_rpmalloc_init_state, &init_state,
++			                                        RPMALLOC_INIT_UNINIT, memory_order_acq_rel,
++			                                        memory_order_relaxed);
 +			global_heap_creating = 0;
 +			global_heap_creating_ms = 0;
 +			++global_heap_creating_epoch;
@@ -584,10 +593,10 @@ index 0000000..739bb27
 +#endif /* RPMALLOC_MUSL_GLUE_IMPL */
 diff --git a/src/malloc/rpmalloc/rpmalloc.c b/src/malloc/rpmalloc/rpmalloc.c
 new file mode 100644
-index 0000000..9d4cfb1
+index 0000000..9d378df
 --- /dev/null
 +++ b/src/malloc/rpmalloc/rpmalloc.c
-@@ -0,0 +1,6345 @@
+@@ -0,0 +1,6351 @@
 +/* rpmalloc.c  -  Memory allocator  -  2016-2020 Mattias Jansson
 + *
 + * SPDX-FileCopyrightText: 2016-2020 Mattias Jansson
@@ -1905,7 +1914,8 @@ index 0000000..9d4cfb1
 +static heap_t*
 +get_thread_heap_allocate(void) {
 +	heap_t* heap = heap_allocate(0);
-+	set_thread_heap(heap);
++	if (heap)
++		set_thread_heap(heap);
 +	return heap;
 +}
 +
@@ -4850,7 +4860,10 @@ index 0000000..9d4cfb1
 +	if (heap->id == 0) {
 +		// Thread has not yet initialized, or left its heap idle, assign heap and try again
 +		rpmalloc_initialize(0);
-+		return heap_get_page(get_thread_heap(), size_class);
++		heap = get_thread_heap();
++		if (!heap || (heap->id == 0))
++			return 0;
++		return heap_get_page(heap, size_class);
 +	}
 +	++heap->activity;
 +
@@ -4994,6 +5007,8 @@ index 0000000..9d4cfb1
 +		// Thread has not yet initialized, assign heap and try again
 +		rpmalloc_initialize(0);
 +		heap = get_thread_heap();
++		if (!heap || (heap->id == 0))
++			return 0;
 +	}
 +	size_t alloc_size = get_huge_aligned_size(size + HUGE_HEADER_SIZE);
 +	size_t commit_size = alloc_size;
